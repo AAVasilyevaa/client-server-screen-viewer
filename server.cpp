@@ -1,145 +1,220 @@
-#include "common.hpp"
-#include <atomic>
-#include <chrono>
-#include <mutex>
-#include <thread>
+#define _WIN32_WINNT 0x0601
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <shlwapi.h>
+#include <cstring>
+#include <vector>
+using namespace std;
+using namespace Gdiplus;
 
-namespace {
-struct Frame {
-    Stream stream;
-    std::unique_ptr<Gdiplus::Bitmap> image;
-};
-std::unique_ptr<Frame> latest;
-std::mutex viewMutex;
-std::wstring status = L"Waiting for a client...";
-std::atomic<bool> stopping{false};
+const int width = 960;
+const int height = 540;
+const int maxImageSize = 32 * 1024 * 1024;
+SOCKET serverSocket;
+SOCKET clientSocket = INVALID_SOCKET;
+vector<BYTE> buffer(4);
+bool readingSize = true;
+int received = 0;
+IStream* currentImage = nullptr;
 
-void publish(HWND window, std::wstring message, std::unique_ptr<Frame> frame = {}) {
+void closeClient(HWND window)
+{
+    closesocket(clientSocket);
+    clientSocket = INVALID_SOCKET;
+    received = 0;
+    readingSize = true;
+    buffer.resize(4);
+    if (currentImage != nullptr)
     {
-        std::lock_guard<std::mutex> lock(viewMutex);
-        latest = std::move(frame);
-        status = std::move(message);
+        currentImage->Release();
+        currentImage = nullptr;
+    }
+    InvalidateRect(window, nullptr, TRUE);
+}
+
+void CALLBACK receiveFrame(HWND window, UINT, UINT_PTR, DWORD)
+{
+    if (clientSocket == INVALID_SOCKET)
+    {
+        clientSocket = accept(serverSocket, nullptr, nullptr);
+        return;
+    }
+    int size;
+    size = buffer.size();
+    while (received < size)
+    {
+        int bytesLeft = size - received;
+        int bytesRead;
+        bytesRead = recv(clientSocket, (char*)buffer.data() + received, bytesLeft, 0);
+        if (bytesRead == SOCKET_ERROR)
+        {
+            int error;
+            error = WSAGetLastError();
+            if (error == WSAEWOULDBLOCK)
+            {
+                return;
+            }
+        }
+        if (bytesRead <= 0)
+        {
+            closeClient(window);
+            return;
+        }
+        received = received + bytesRead;
+    }
+    received = 0;
+    if (readingSize == true)
+    {
+        DWORD networkSize;
+        DWORD imageSize;
+        memcpy(&networkSize, buffer.data(), 4);
+        imageSize = ntohl(networkSize);
+        if (imageSize > maxImageSize)
+        {
+            imageSize = 0;
+        }
+        if (imageSize == 0)
+        {
+            closeClient(window);
+            return;
+        }
+        buffer.resize(imageSize);
+        readingSize = false;
+        return;
+    }
+    if (currentImage != nullptr)
+    {
+        currentImage->Release();
+    }
+    currentImage = SHCreateMemStream(buffer.data(), size);
+    buffer.resize(4);
+    readingSize = true;
+    if (currentImage == nullptr)
+    {
+        closeClient(window);
+        return;
     }
     InvalidateRect(window, nullptr, FALSE);
 }
 
-int readable(SOCKET s) {
-    fd_set set;
-    FD_ZERO(&set);
-    FD_SET(s, &set);
-    timeval wait{0, 200000};
-    return select(0, &set, nullptr, nullptr, &wait);
-}
-
-bool receiveAll(SOCKET s, void* buffer, int bytes) {
-    auto p = static_cast<char*>(buffer);
-    auto last = std::chrono::steady_clock::now();
-    while (bytes && !stopping) {
-        int ready = readable(s);
-        if (ready < 0 || std::chrono::steady_clock::now() - last > std::chrono::seconds(10)) return false;
-        if (!ready) continue;
-        int got = recv(s, p, bytes, 0);
-        if (got <= 0) return false;
-        p += got;
-        bytes -= got;
-        last = std::chrono::steady_clock::now();
-    }
-    return bytes == 0;
-}
-
-void receiveFrames(HWND window, SOCKET peer) {
-    publish(window, L"Connected. Waiting for a frame...");
-    bool firstFrame = true;
-    while (!stopping) {
-        uint32_t header{};
-        if (!receiveAll(peer, &header, sizeof(header))) break;
-        uint32_t length = ntohl(header);
-        if (!length || length > maxFrame) break;
-        std::vector<BYTE> data(length);
-        if (!receiveAll(peer, data.data(), length)) break;
-        if (length < 2 || data[0] != 0xff || data[1] != 0xd8) break;
-        auto frame = std::make_unique<Frame>();
-        frame->stream = memoryStream();
-        ULONG written = 0;
-        if (FAILED(frame->stream->Write(data.data(), length, &written)) || written != length ||
-            FAILED(frame->stream->Seek({}, STREAM_SEEK_SET, nullptr))) break;
-        frame->image = std::make_unique<Gdiplus::Bitmap>(frame->stream.get());
-        if (frame->image->GetLastStatus() != Gdiplus::Ok || !frame->image->GetWidth() || !frame->image->GetHeight()) break;
-        if (firstFrame) {
-            std::cout << "Receiving " << frame->image->GetWidth() << 'x' << frame->image->GetHeight() << std::endl;
-            firstFrame = false;
-        }
-        publish(window, L"", std::move(frame));
-    }
-}
-
-void serve(HWND window, SOCKET listener) {
-    while (!stopping) {
-        int ready = readable(listener);
-        if (ready < 0) { publish(window, L"Listener error. Restart the server."); break; }
-        if (!ready) continue;
-        Socket peer(accept(listener, nullptr, nullptr));
-        if (peer.value == INVALID_SOCKET) continue;
-        try { receiveFrames(window, peer.value); }
-        catch (const std::exception& e) { std::cerr << e.what() << '\n'; }
-        publish(window, L"Disconnected. Waiting for a client...");
-    }
-}
-
-LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_CLOSE) { stopping = true; PostQuitMessage(0); return 0; }
-    if (msg != WM_PAINT) return DefWindowProcW(window, msg, wp, lp);
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(window, &ps);
-    RECT rect{};
-    GetClientRect(window, &rect);
+LRESULT CALLBACK handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_PAINT)
     {
-        std::lock_guard<std::mutex> lock(viewMutex);
-        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        if (latest) {
-            int w = latest->image->GetWidth(), h = latest->image->GetHeight();
-            double scale = std::min(double(rect.right)/w, double(rect.bottom)/h);
-            int dw = int(w * scale), dh = int(h * scale);
-            Gdiplus::Graphics g(dc);
-            g.DrawImage(latest->image.get(), (rect.right-dw)/2, (rect.bottom-dh)/2, dw, dh);
-        } else {
-            SetTextColor(dc, RGB(235,235,235));
-            SetBkMode(dc, TRANSPARENT);
-            DrawTextW(dc, status.c_str(), -1, &rect, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        PAINTSTRUCT paint;
+        HDC canvas;
+        canvas = BeginPaint(window, &paint);
+        Status result = Ok;
+        if (currentImage != nullptr)
+        {
+            LARGE_INTEGER start = {};
+            currentImage->Seek(start, STREAM_SEEK_SET, nullptr);
+            Bitmap screenshot(currentImage);
+            Graphics graphics(canvas);
+            result = graphics.DrawImage(&screenshot, 0, 0, width, height);
         }
+        EndPaint(window, &paint);
+        if (result != Ok)
+        {
+            closeClient(window);
+        }
+        return 0;
     }
-    EndPaint(window, &ps);
-    return 0;
-}
+    if (message == WM_DESTROY)
+    {
+        if (clientSocket != INVALID_SOCKET)
+        {
+            closeClient(window);
+        }
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcA(window, message, wParam, lParam);
 }
 
-int main(int argc, char** argv) try {
-    if (argc > 3) throw std::runtime_error("Usage: server [bind-ip [port]]");
-    SetProcessDPIAware();
-    Runtime runtime;
-    const char* ip = argc > 1 ? argv[1] : "127.0.0.1";
-    int port = argc > 2 ? number(argv[2], 1, 65535) : 5050;
-    auto address = endpoint(ip, port);
-    Socket listener(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-    if (bind(listener.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) ||
-        listen(listener.value, 1)) throw std::runtime_error("Cannot listen. Check bind address and port.");
-    WNDCLASSW wc{};
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = windowProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"CourseworkScreenViewer";
-    if (!RegisterClassW(&wc)) throw std::runtime_error("Cannot register viewer window");
-    HWND window = CreateWindowW(wc.lpszClassName, L"Screen viewer", WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 960, 600, nullptr, nullptr, wc.hInstance, nullptr);
-    if (!window) throw std::runtime_error("Cannot create viewer window");
+int runServer()
+{
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(5050);
+    int result;
+    result = bind(serverSocket, (sockaddr*)&address, sizeof(address));
+    if (result != 0)
+    {
+        return 1;
+    }
+    result = listen(serverSocket, 1);
+    if (result != 0)
+    {
+        return 1;
+    }
+    u_long nonBlocking = 1;
+    result = ioctlsocket(serverSocket, FIONBIO, &nonBlocking);
+    if (result != 0)
+    {
+        return 1;
+    }
+    WNDCLASSA windowClass = {};
+    windowClass.lpfnWndProc = handleMessage;
+    windowClass.hInstance = GetModuleHandle(nullptr);
+    windowClass.lpszClassName = "Viewer";
+    windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    windowClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    RegisterClassA(&windowClass);
+    DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT area = {0, 0, width, height};
+    AdjustWindowRect(&area, style, FALSE);
+    HWND window;
+    window = CreateWindowA("Viewer", "Screen viewer", style, CW_USEDEFAULT, CW_USEDEFAULT,
+        area.right - area.left, area.bottom - area.top, nullptr, nullptr, windowClass.hInstance, nullptr);
+    if (window == nullptr)
+    {
+        return 1;
+    }
+    UINT_PTR timer;
+    timer = SetTimer(window, 1, 10, receiveFrame);
+    if (timer == 0)
+    {
+        DestroyWindow(window);
+        return 1;
+    }
     ShowWindow(window, SW_SHOW);
-    std::cout << "Listening on " << ip << ':' << port << std::endl;
-    std::thread worker(serve, window, listener.value);
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
-    stopping = true;
-    worker.join();
-    latest.reset();
-    DestroyWindow(window);
-} catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+    MSG message;
+    result = GetMessage(&message, nullptr, 0, 0);
+    while (result > 0)
+    {
+        DispatchMessage(&message);
+        result = GetMessage(&message, nullptr, 0, 0);
+    }
+    return result;
+}
+
+int main()
+{
+    SetProcessDPIAware();
+    WSADATA winsock;
+    int result;
+    result = WSAStartup(MAKEWORD(2, 2), &winsock);
+    if (result != 0)
+    {
+        return 1;
+    }
+    ULONG_PTR token;
+    GdiplusStartupInput settings;
+    Status status;
+    status = GdiplusStartup(&token, &settings, nullptr);
+    if (status != Ok)
+    {
+        WSACleanup();
+        return 1;
+    }
+    serverSocket = socket(AF_INET, SOCK_STREAM, 0);
+    result = runServer();
+    closesocket(serverSocket);
+    GdiplusShutdown(token);
+    WSACleanup();
+    return result;
+}
