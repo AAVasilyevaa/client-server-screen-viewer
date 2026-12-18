@@ -5,7 +5,6 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shlwapi.h>
-#include <cstring>
 #include <vector>
 using namespace std;
 using namespace Gdiplus;
@@ -15,18 +14,18 @@ const int height = 540;
 const int maxImageSize = 32 * 1024 * 1024;
 SOCKET serverSocket;
 SOCKET clientSocket = INVALID_SOCKET;
-vector<BYTE> buffer(4);
-bool readingSize = true;
-int received = 0;
+DWORD networkSize;
+DWORD imageSize = 0;
+int bytesReceived = 0;
+vector<BYTE> imageBytes;
 IStream* currentImage = nullptr;
 
 void closeClient(HWND window)
 {
     closesocket(clientSocket);
     clientSocket = INVALID_SOCKET;
-    received = 0;
-    readingSize = true;
-    buffer.resize(4);
+    bytesReceived = 0;
+    imageSize = 0;
     if (currentImage != nullptr)
     {
         currentImage->Release();
@@ -35,63 +34,76 @@ void closeClient(HWND window)
     InvalidateRect(window, nullptr, TRUE);
 }
 
-void CALLBACK receiveFrame(HWND window, UINT, UINT_PTR, DWORD)
+bool receiveBytes(HWND window, char* buffer, int size)
 {
-    if (clientSocket == INVALID_SOCKET)
+    while (bytesReceived < size)
     {
-        clientSocket = accept(serverSocket, nullptr, nullptr);
-        return;
-    }
-    int size;
-    size = buffer.size();
-    while (received < size)
-    {
-        int bytesLeft = size - received;
+        int bytesLeft;
         int bytesRead;
-        bytesRead = recv(clientSocket, (char*)buffer.data() + received, bytesLeft, 0);
+        bytesLeft = size - bytesReceived;
+        bytesRead = recv(clientSocket, buffer + bytesReceived, bytesLeft, 0);
         if (bytesRead == SOCKET_ERROR)
         {
             int error;
             error = WSAGetLastError();
             if (error == WSAEWOULDBLOCK)
             {
-                return;
+                return false;
             }
         }
         if (bytesRead <= 0)
         {
             closeClient(window);
+            return false;
+        }
+        bytesReceived = bytesReceived + bytesRead;
+    }
+    bytesReceived = 0;
+    return true;
+}
+
+void receiveFrame(HWND window)
+{
+    if (clientSocket == INVALID_SOCKET)
+    {
+        clientSocket = accept(serverSocket, nullptr, nullptr);
+        return;
+    }
+
+    if (imageSize == 0)
+    {
+        bool sizeReceived;
+        sizeReceived = receiveBytes(window, (char*)&networkSize, 4);
+        if (sizeReceived == false)
+        {
             return;
         }
-        received = received + bytesRead;
-    }
-    received = 0;
-    if (readingSize == true)
-    {
-        DWORD networkSize;
-        DWORD imageSize;
-        memcpy(&networkSize, buffer.data(), 4);
         imageSize = ntohl(networkSize);
-        if (imageSize > maxImageSize)
-        {
-            imageSize = 0;
-        }
         if (imageSize == 0)
         {
             closeClient(window);
             return;
         }
-        buffer.resize(imageSize);
-        readingSize = false;
+        if (imageSize > maxImageSize)
+        {
+            closeClient(window);
+            return;
+        }
+        imageBytes.resize(imageSize);
+    }
+
+    bool imageReceived;
+    imageReceived = receiveBytes(window, (char*)imageBytes.data(), imageSize);
+    if (imageReceived == false)
+    {
         return;
     }
     if (currentImage != nullptr)
     {
         currentImage->Release();
     }
-    currentImage = SHCreateMemStream(buffer.data(), size);
-    buffer.resize(4);
-    readingSize = true;
+    currentImage = SHCreateMemStream(imageBytes.data(), imageSize);
+    imageSize = 0;
     if (currentImage == nullptr)
     {
         closeClient(window);
@@ -100,37 +112,44 @@ void CALLBACK receiveFrame(HWND window, UINT, UINT_PTR, DWORD)
     InvalidateRect(window, nullptr, FALSE);
 }
 
+void drawFrame(HWND window)
+{
+    PAINTSTRUCT paint;
+    HDC canvas;
+    canvas = BeginPaint(window, &paint);
+    Status result = Ok;
+    if (currentImage != nullptr)
+    {
+        LARGE_INTEGER start = {};
+        currentImage->Seek(start, STREAM_SEEK_SET, nullptr);
+        Bitmap screenshot(currentImage);
+        Graphics graphics(canvas);
+        result = graphics.DrawImage(&screenshot, 0, 0, width, height);
+    }
+    EndPaint(window, &paint);
+    if (result != Ok)
+    {
+        closeClient(window);
+    }
+}
+
 LRESULT CALLBACK handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    if (message == WM_PAINT)
+    switch (message)
     {
-        PAINTSTRUCT paint;
-        HDC canvas;
-        canvas = BeginPaint(window, &paint);
-        Status result = Ok;
-        if (currentImage != nullptr)
-        {
-            LARGE_INTEGER start = {};
-            currentImage->Seek(start, STREAM_SEEK_SET, nullptr);
-            Bitmap screenshot(currentImage);
-            Graphics graphics(canvas);
-            result = graphics.DrawImage(&screenshot, 0, 0, width, height);
-        }
-        EndPaint(window, &paint);
-        if (result != Ok)
-        {
-            closeClient(window);
-        }
-        return 0;
-    }
-    if (message == WM_DESTROY)
-    {
-        if (clientSocket != INVALID_SOCKET)
-        {
-            closeClient(window);
-        }
-        PostQuitMessage(0);
-        return 0;
+        case WM_TIMER:
+            receiveFrame(window);
+            return 0;
+        case WM_PAINT:
+            drawFrame(window);
+            return 0;
+        case WM_DESTROY:
+            if (clientSocket != INVALID_SOCKET)
+            {
+                closeClient(window);
+            }
+            PostQuitMessage(0);
+            return 0;
     }
     return DefWindowProcA(window, message, wParam, lParam);
 }
@@ -164,7 +183,8 @@ int runServer()
     windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
     windowClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     RegisterClassA(&windowClass);
-    DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style;
+    style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT area = {0, 0, width, height};
     AdjustWindowRect(&area, style, FALSE);
     HWND window;
@@ -175,7 +195,7 @@ int runServer()
         return 1;
     }
     UINT_PTR timer;
-    timer = SetTimer(window, 1, 10, receiveFrame);
+    timer = SetTimer(window, 1, 10, nullptr);
     if (timer == 0)
     {
         DestroyWindow(window);

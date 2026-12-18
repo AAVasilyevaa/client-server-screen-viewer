@@ -34,7 +34,7 @@ bool takeScreenshot(Bitmap& image, int width, int height)
     return copied;
 }
 
-bool makeJpeg(IStream* stream, CLSID encoder, vector<char>& bytes)
+bool saveScreenshot(IStream* stream, CLSID encoder)
 {
     int width;
     int height;
@@ -47,6 +47,7 @@ bool makeJpeg(IStream* stream, CLSID encoder, vector<char>& bytes)
     {
         return false;
     }
+
     ULONG quality = 75;
     EncoderParameters settings;
     settings.Count = 1;
@@ -60,6 +61,11 @@ bool makeJpeg(IStream* stream, CLSID encoder, vector<char>& bytes)
     {
         return false;
     }
+    return true;
+}
+
+bool readJpeg(IStream* stream, vector<char>& bytes)
+{
     STATSTG info;
     HRESULT result;
     result = stream->Stat(&info, STATFLAG_NONAME);
@@ -91,14 +97,15 @@ bool sendBytes(SOCKET server, const char* data, int size)
     int sent = 0;
     while (sent < size)
     {
-        int remaining = size - sent;
-        int count;
-        count = send(server, data + sent, remaining, 0);
-        if (count <= 0)
+        int bytesLeft;
+        int bytesSent;
+        bytesLeft = size - sent;
+        bytesSent = send(server, data + sent, bytesLeft, 0);
+        if (bytesSent <= 0)
         {
             return false;
         }
-        sent = sent + count;
+        sent = sent + bytesSent;
     }
     return true;
 }
@@ -114,7 +121,7 @@ int sendScreen(SOCKET server)
         return 1;
     }
     vector<char> image;
-    const DWORD interval = 1000 / 5;
+    const DWORD frameInterval = 1000 / 5;
     while (true)
     {
         DWORD startTime;
@@ -125,32 +132,42 @@ int sendScreen(SOCKET server)
         {
             return 1;
         }
-        bool ready;
-        ready = makeJpeg(stream, encoder, image);
+        bool imageReady;
+        imageReady = saveScreenshot(stream, encoder);
+        if (imageReady == true)
+        {
+            imageReady = readJpeg(stream, image);
+        }
         stream->Release();
-        if (ready == false)
+        if (imageReady == false)
         {
             cout << "Cannot capture the screen." << endl;
             return 1;
         }
 
+        DWORD imageSize;
         DWORD networkSize;
-        networkSize = htonl(image.size());
+        imageSize = image.size();
+        networkSize = htonl(imageSize);
         bool sent;
         sent = sendBytes(server, (char*)&networkSize, 4);
         if (sent == true)
         {
-            sent = sendBytes(server, image.data(), image.size());
+            sent = sendBytes(server, image.data(), imageSize);
         }
         if (sent == false)
         {
             return 0;
         }
+
+        DWORD finishTime;
         DWORD elapsed;
-        elapsed = GetTickCount() - startTime;
-        if (elapsed < interval)
+        finishTime = GetTickCount();
+        elapsed = finishTime - startTime;
+        if (elapsed < frameInterval)
         {
-            DWORD delay = interval - elapsed;
+            DWORD delay;
+            delay = frameInterval - elapsed;
             Sleep(delay);
         }
     }
@@ -171,6 +188,7 @@ int startClient(SOCKET server)
     {
         ip = "127.0.0.1";
     }
+
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(5050);
