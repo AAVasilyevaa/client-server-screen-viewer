@@ -11,3 +11,4 @@ g++ %options% server.cpp -o server.exe %libraries%
 if errorlevel 1 exit /b 1
 
 echo Built client.exe and server.exe
+ 
