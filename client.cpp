@@ -13,12 +13,10 @@
 using namespace std;
 using namespace Gdiplus;
 
-bool takeScreenshot(Bitmap& image, int width, int height)
-{
+bool takeScreenshot(Bitmap& image, int width, int height) {
     HDC screen;
     screen = GetDC(nullptr);
-    if (screen == nullptr)
-    {
+    if (screen == nullptr) {
         return false;
     }
     Graphics graphics(&image);
@@ -30,7 +28,7 @@ bool takeScreenshot(Bitmap& image, int width, int height)
         copied = BitBlt(destination, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
         graphics.ReleaseHDC(destination);
     }
-    ReleaseDC(nullptr, screen);
+    ReleaseDC(nullptr, screen); 
     return copied;
 }
 
@@ -43,8 +41,7 @@ bool saveScreenshot(IStream* stream, CLSID encoder)
     Bitmap image(width, height, PixelFormat24bppRGB);
     bool copied;
     copied = takeScreenshot(image, width, height);
-    if (copied == false)
-    {
+    if (copied == false) {
         return false;
     }
 
@@ -56,53 +53,44 @@ bool saveScreenshot(IStream* stream, CLSID encoder)
     settings.Parameter[0].NumberOfValues = 1;
     settings.Parameter[0].Value = &quality;
     Status saved;
-    saved = image.Save(stream, &encoder, &settings);
-    if (saved != Ok)
-    {
+    saved = image.Save(stream, &encoder, &settings); 
+    if (saved != Ok) {
         return false;
     }
     return true;
 }
 
-bool readJpeg(IStream* stream, vector<char>& bytes)
-{
+bool readJpeg(IStream* stream, vector<char>& bytes) {
     STATSTG info;
     HRESULT result;
-    result = stream->Stat(&info, STATFLAG_NONAME);
-    if (result != S_OK)
-    {
+    result = stream->Stat(&info, STATFLAG_NONAME); 
+    if (result != S_OK) {
         return false;
     }
-    if (info.cbSize.QuadPart > 32 * 1024 * 1024)
-    {
+    if (info.cbSize.QuadPart > 32 * 1024 * 1024) {
         return false;
     }
     LARGE_INTEGER start = {};
-    result = stream->Seek(start, STREAM_SEEK_SET, nullptr);
-    if (result != S_OK)
-    {
+    result = stream->Seek(start, STREAM_SEEK_SET, nullptr); 
+    if (result != S_OK) {
         return false;
     }
     bytes.resize(info.cbSize.LowPart);
     result = stream->Read(bytes.data(), bytes.size(), nullptr);
-    if (result != S_OK)
-    {
+    if (result != S_OK) {
         return false;
     }
     return true;
 }
 
-bool sendBytes(SOCKET server, const char* data, int size)
-{
+bool sendBytes(SOCKET server, const char* data, int size) {
     int sent = 0;
-    while (sent < size)
-    {
+    while (sent < size) {
         int bytesLeft;
         int bytesSent;
         bytesLeft = size - sent;
         bytesSent = send(server, data + sent, bytesLeft, 0);
-        if (bytesSent <= 0)
-        {
+        if (bytesSent <= 0) {
             return false;
         }
         sent = sent + bytesSent;
@@ -110,37 +98,36 @@ bool sendBytes(SOCKET server, const char* data, int size)
     return true;
 }
 
-int sendScreen(SOCKET server)
-{
+int sendScreen(SOCKET server) {
     CLSID encoder;
     wchar_t jpegId[] = L"{557CF401-1A04-11D3-9A73-0000F81EF32E}";
     HRESULT result;
     result = CLSIDFromString(jpegId, &encoder);
-    if (result != S_OK)
-    {
+
+    if (result != S_OK) {
         return 1;
     }
+
     vector<char> image;
-    const DWORD frameInterval = 1000 / 5;
-    while (true)
-    {
+    const DWORD frameInterval = 1000 / 5; 
+    while (true) {
         DWORD startTime;
-        startTime = GetTickCount();
+        startTime = GetTickCount(); 
         IStream* stream;
         stream = SHCreateMemStream(nullptr, 0);
-        if (stream == nullptr)
-        {
+
+        if (stream == nullptr) {
             return 1;
         }
         bool imageReady;
         imageReady = saveScreenshot(stream, encoder);
-        if (imageReady == true)
-        {
+
+        if (imageReady == true) {
             imageReady = readJpeg(stream, image);
         }
         stream->Release();
-        if (imageReady == false)
-        {
+
+        if (imageReady == false) {
             cout << "Cannot capture the screen." << endl;
             return 1;
         }
@@ -151,21 +138,18 @@ int sendScreen(SOCKET server)
         networkSize = htonl(imageSize);
         bool sent;
         sent = sendBytes(server, (char*)&networkSize, 4);
-        if (sent == true)
-        {
+        if (sent == true) {
             sent = sendBytes(server, image.data(), imageSize);
         }
-        if (sent == false)
-        {
+        if (sent == false) {
             return 0;
         }
 
         DWORD finishTime;
-        DWORD elapsed;
+        DWORD elapsed; 
         finishTime = GetTickCount();
         elapsed = finishTime - startTime;
-        if (elapsed < frameInterval)
-        {
+        if (elapsed < frameInterval) {
             DWORD delay;
             delay = frameInterval - elapsed;
             Sleep(delay);
@@ -173,19 +157,16 @@ int sendScreen(SOCKET server)
     }
 }
 
-int startClient(SOCKET server)
-{
+int startClient(SOCKET server) {
     string ip;
     cout << "Server IP (Enter for 127.0.0.1): ";
     getline(cin, ip);
     bool inputFailed;
     inputFailed = cin.fail();
-    if (inputFailed == true)
-    {
+    if (inputFailed == true) {
         return 1;
     }
-    if (ip == "")
-    {
+    if (ip == "") {
         ip = "127.0.0.1";
     }
 
@@ -194,14 +175,12 @@ int startClient(SOCKET server)
     address.sin_port = htons(5050);
     int result;
     result = InetPtonA(AF_INET, ip.c_str(), &address.sin_addr);
-    if (result != 1)
-    {
+    if (result != 1) {
         cout << "Invalid IP address." << endl;
         return 1;
     }
     result = connect(server, (sockaddr*)&address, sizeof(address));
-    if (result != 0)
-    {
+    if (result != 0) {
         cout << "Cannot connect to server." << endl;
         return 1;
     }
@@ -209,22 +188,19 @@ int startClient(SOCKET server)
     return result;
 }
 
-int main()
-{
+int main() {
     SetProcessDPIAware();
     WSADATA winsock;
     int result;
     result = WSAStartup(MAKEWORD(2, 2), &winsock);
-    if (result != 0)
-    {
+    if (result != 0) {
         return 1;
     }
     ULONG_PTR token;
     GdiplusStartupInput settings;
     Status status;
     status = GdiplusStartup(&token, &settings, nullptr);
-    if (status != Ok)
-    {
+    if (status != Ok) {
         WSACleanup();
         return 1;
     }
