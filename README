@@ -4,7 +4,7 @@
 
 cd .\client-server-screen-viewer-main
 
-запустите сервер:
+запустите сервер: 
 
 .\server.exe
 
