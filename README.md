@@ -1,15 +1,16 @@
 # Как запустить трансляцию
 
+переходим в папку проекта:
+
+cd .\client-server-screen-viewer-main
+
 запустите сервер:
 
-```powershell
 .\server.exe
-```
 
 запустите клиента:
 
-```powershell
 .\client.exe
-```
+
 
 
