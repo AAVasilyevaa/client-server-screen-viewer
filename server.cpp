@@ -9,9 +9,9 @@
 using namespace std;
 using namespace Gdiplus;
 
-const int width = 960;
-const int height = 540;
-const int maxImageSize = 32 * 1024 * 1024;
+int width = 960;
+int height = 540;
+int maxImageSize = 32 * 1024 * 1024;
 SOCKET serverSocket;
 SOCKET clientSocket = INVALID_SOCKET;
 DWORD networkSize;
@@ -164,6 +164,7 @@ int runServer() {
     style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT area = {0, 0, width, height};
     AdjustWindowRect(&area, style, FALSE);
+    
     HWND window;
     window = CreateWindowA("Viewer", "Screen viewer", style, CW_USEDEFAULT, CW_USEDEFAULT,
         area.right - area.left, area.bottom - area.top, nullptr, nullptr, windowClass.hInstance, nullptr);
