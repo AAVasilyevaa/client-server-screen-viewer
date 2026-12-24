@@ -109,7 +109,7 @@ int sendScreen(SOCKET server) {
     }
 
     vector<char> image;
-    const DWORD frameInterval = 1000 / 5; 
+    DWORD frameInterval = 1000 / 5; 
     while (true) {
         DWORD startTime;
         startTime = GetTickCount(); 
